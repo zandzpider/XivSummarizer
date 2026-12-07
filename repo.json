@@ -1,0 +1,27 @@
+[
+  {
+    "Author": "zandzpider",
+    "Name": "Chat Summarizer",
+    "Punchline": "Summarize recent chat or pasted text with your own LLM.",
+    "Description": "Keeps a rolling log of chat (say, party, FC, linkshells, ...) and summarizes the last N messages or minutes of it, or any text you paste in.\nTalks to any OpenAI-compatible chat completions endpoint (llama.cpp, Ollama, LM Studio, vLLM, ...) with an optional API token.",
+    "Tags": [
+      "chat",
+      "summary",
+      "llm",
+      "ai"
+    ],
+    "InternalName": "XivSummarizer",
+    "AssemblyVersion": "0.1.0.0",
+    "TestingAssemblyVersion": "0.1.0.0",
+    "RepoUrl": "https://github.com/zandzpider/XivSummarizer",
+    "ApplicableVersion": "any",
+    "DalamudApiLevel": 15,
+    "IsHide": false,
+    "IsTestingExclusive": false,
+    "DownloadCount": 0,
+    "LastUpdate": 1796654428,
+    "DownloadLinkInstall": "https://github.com/zandzpider/XivSummarizer/releases/download/0.1.0.0/XivSummarizer.zip",
+    "DownloadLinkTesting": "https://github.com/zandzpider/XivSummarizer/releases/download/0.1.0.0/XivSummarizer.zip",
+    "DownloadLinkUpdate": "https://github.com/zandzpider/XivSummarizer/releases/download/0.1.0.0/XivSummarizer.zip"
+  }
+]
