@@ -68,7 +68,24 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.package.outputs.version }}
-        run: gh release create $env:VERSION XivSummarizer.zip --title "Chat Summarizer $env:VERSION" --generate-notes --target $env:GITHUB_SHA
+        run: |
+          # Release notes are the "## <version>" section of CHANGELOG.md.
+          $lines = @(Get-Content CHANGELOG.md)
+          $start = [array]::IndexOf($lines, "## $env:VERSION")
+          $notes = ''
+          if ($start -ge 0) {
+            $body = @()
+            for ($i = $start + 1; $i -lt $lines.Count -and $lines[$i] -notmatch '^## '; $i++) { $body += $lines[$i] }
+            $notes = ($body -join "`n").Trim()
+          }
+
+          if ($notes) {
+            Set-Content notes.md $notes -Encoding utf8NoBOM
+            gh release create $env:VERSION XivSummarizer.zip --title "Chat Summarizer $env:VERSION" --notes-file notes.md --target $env:GITHUB_SHA
+          } else {
+            Write-Host "::warning::CHANGELOG.md has no section for $env:VERSION; using generated notes"
+            gh release create $env:VERSION XivSummarizer.zip --title "Chat Summarizer $env:VERSION" --generate-notes --target $env:GITHUB_SHA
+          }
 
       - name: Update repo.json
         if: steps.package.outputs.release == 'true'

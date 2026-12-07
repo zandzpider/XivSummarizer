@@ -52,7 +52,7 @@ To load your build, add the full path of `XivSummarizer/bin/x64/Release/XivSumma
 
 ## Releasing
 
-Every push to `main` is built by GitHub Actions. To publish a new version, raise `<Version>` in [XivSummarizer.csproj](XivSummarizer/XivSummarizer.csproj) and push: the workflow creates a release tagged with that version, attaches `XivSummarizer.zip`, and updates `repo.json` so installed copies see the update.
+Every push to `main` is built by GitHub Actions. To publish a new version, raise `<Version>` in [XivSummarizer.csproj](XivSummarizer/XivSummarizer.csproj), add a section for it to [CHANGELOG.md](CHANGELOG.md), and push: the workflow creates a release tagged with that version with that section as its notes, attaches `XivSummarizer.zip`, and updates `repo.json` so installed copies see the update.
 
 ## License
 
