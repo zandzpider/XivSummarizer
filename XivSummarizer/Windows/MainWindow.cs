@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Numerics;
 using System.Threading;
@@ -12,11 +13,22 @@ namespace XivSummarizer.Windows;
 public class MainWindow : Window, IDisposable
 {
     private const int MaxPasteLength = 200_000;
+    private const int MaxHistory = 60;
+    private const string CombinedTab = "All channels";
+    private const string PastedTab = "Pasted text";
 
     private static readonly int[] MessagePresets = [25, 50, 100, 250];
     private static readonly (string Label, int Minutes)[] TimePresets =
     [
         ("10 min", 10), ("30 min", 30), ("1 hour", 60), ("3 hours", 180),
+    ];
+
+    private static readonly (string Label, LookbackMode Mode)[] LookbackModes =
+    [
+        ("Since last summary", LookbackMode.SinceLastSummary),
+        ("By messages", LookbackMode.Messages),
+        ("By time", LookbackMode.Minutes),
+        ("Everything", LookbackMode.Everything),
     ];
 
     private readonly Plugin plugin;
@@ -25,21 +37,27 @@ public class MainWindow : Window, IDisposable
     private string pastedText = string.Empty;
     private CancellationTokenSource? requestCts;
     private volatile bool busy;
-    private volatile string summary = string.Empty;
+    private volatile string progress = string.Empty;
     private volatile string error = string.Empty;
-    private volatile string summaryInfo = string.Empty;
+    // Every summary made this session, newest first. Each one is shown in the tab named by its Title.
+    private volatile IReadOnlyList<SummarySection> results = [];
+    private volatile string? tabToSelect;
+
+    /// <summary>One piece of work for the model: a channel's messages, or the pasted text.</summary>
+    private sealed record SummaryJob(string Title, string Text, string Info, IReadOnlyDictionary<string, DateTime> CoveredUntil);
 
     public MainWindow(Plugin plugin) : base("Chat Summarizer###XivSummarizerMain")
     {
         this.plugin = plugin;
         configuration = plugin.Configuration;
+        results = SummaryStore.Load(configuration);
 
         SizeConstraints = new WindowSizeConstraints
         {
             MinimumSize = new Vector2(460, 420),
             MaximumSize = new Vector2(float.MaxValue, float.MaxValue),
         };
-        Size = new Vector2(580, 600);
+        Size = new Vector2(580, 640);
         SizeCondition = ImGuiCond.FirstUseEver;
 
         TitleBarButtons.Add(new TitleBarButton
@@ -78,11 +96,60 @@ public class MainWindow : Window, IDisposable
         DrawResult();
     }
 
-    private void DrawChatTab()
+    /// <summary>Arrow and caption that fold the filters away; folded, it shows what is set on one line.</summary>
+    private bool DrawFilterHeader()
+    {
+        Ui.Gap(4);
+        var collapsed = configuration.FiltersCollapsed;
+        var toggled = ImGui.ArrowButton("##filters", collapsed ? ImGuiDir.Right : ImGuiDir.Down);
+
+        ImGui.SameLine();
+        ImGui.AlignTextToFramePadding();
+        ImGui.PushStyleColor(ImGuiCol.Text, Ui.AccentHover);
+        ImGui.TextUnformatted("FILTERS");
+        ImGui.PopStyleColor();
+        toggled |= ImGui.IsItemClicked();
+
+        if (collapsed)
+        {
+            ImGui.SameLine();
+            ImGui.AlignTextToFramePadding();
+            Ui.Hint(FilterSummary());
+            toggled |= ImGui.IsItemClicked();
+        }
+
+        if (toggled)
+            configuration.FiltersCollapsed = !collapsed;
+        return toggled;
+    }
+
+    private string FilterSummary()
+    {
+        var channels = ChatLog.Channels
+            .Where(c => c.Types.All(configuration.SelectedChannels.Contains))
+            .Select(c => c.Label)
+            .ToList();
+        var range = configuration.LookbackMode switch
+        {
+            LookbackMode.Messages => $"last {configuration.LookbackMessages} messages",
+            LookbackMode.Minutes => $"last {configuration.LookbackMinutes} minutes",
+            LookbackMode.SinceLastSummary => "since last summary",
+            _ => "everything",
+        };
+
+        var text = channels.Count == 0 ? "no channels" : string.Join(", ", channels);
+        text += "  ·  " + range;
+        if (!configuration.SummarizePerChannel && channels.Count > 1)
+            text += "  ·  combined";
+        return text;
+    }
+
+    private bool DrawFilters()
     {
         var changed = false;
 
         Ui.Section("Channels");
+        Ui.Gap(3);
         var flow = default(Ui.ChipFlow);
         foreach (var (label, types) in ChatLog.Channels)
         {
@@ -100,88 +167,159 @@ public class MainWindow : Window, IDisposable
             changed = true;
         }
 
+        Ui.Gap(4);
+        var perChannel = configuration.SummarizePerChannel;
+        if (ImGui.Checkbox("Summarize each channel on its own", ref perChannel))
+        {
+            configuration.SummarizePerChannel = perChannel;
+            changed = true;
+        }
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip("On: one request and one summary per channel, and per player for tells, so separate conversations are not mixed.\nOff: all selected channels go to the model together.");
+
+        Ui.Gap(6);
         Ui.Section("How far back");
-        var byMessages = configuration.LookbackMode == LookbackMode.Messages;
-        if (Ui.Chip("By messages", byMessages) && !byMessages)
+        Ui.Gap(3);
+        var modes = default(Ui.ChipFlow);
+        foreach (var (label, value) in LookbackModes)
         {
-            configuration.LookbackMode = LookbackMode.Messages;
-            changed = true;
-        }
-        ImGui.SameLine();
-        if (Ui.Chip("By time", !byMessages) && byMessages)
-        {
-            configuration.LookbackMode = LookbackMode.Minutes;
-            changed = true;
+            if (modes.Next(label, configuration.LookbackMode == value) && configuration.LookbackMode != value)
+            {
+                configuration.LookbackMode = value;
+                changed = true;
+            }
         }
 
-        byMessages = configuration.LookbackMode == LookbackMode.Messages;
+        Ui.Gap(4);
+        var mode = configuration.LookbackMode;
         var presets = default(Ui.ChipFlow);
-        if (byMessages)
+        switch (mode)
         {
-            foreach (var preset in MessagePresets)
-            {
-                if (presets.Next($"{preset}##msg", configuration.LookbackMessages == preset))
+            case LookbackMode.Messages:
+                foreach (var preset in MessagePresets)
                 {
-                    configuration.LookbackMessages = preset;
+                    if (presets.Next($"{preset}##msg", configuration.LookbackMessages == preset))
+                    {
+                        configuration.LookbackMessages = preset;
+                        changed = true;
+                    }
+                }
+
+                ImGui.SameLine();
+                var messages = configuration.LookbackMessages;
+                ImGui.SetNextItemWidth(110 * Ui.Scale);
+                if (ImGui.InputInt("messages", ref messages, 10, 50))
+                {
+                    configuration.LookbackMessages = Math.Clamp(messages, 1, 50000);
                     changed = true;
                 }
-            }
+                break;
 
-            ImGui.SameLine();
-            var messages = configuration.LookbackMessages;
-            ImGui.SetNextItemWidth(110 * Ui.Scale);
-            if (ImGui.InputInt("messages", ref messages, 10, 50))
-            {
-                configuration.LookbackMessages = Math.Clamp(messages, 1, 50000);
-                changed = true;
-            }
-        }
-        else
-        {
-            foreach (var (label, value) in TimePresets)
-            {
-                if (presets.Next($"{label}##min", configuration.LookbackMinutes == value))
+            case LookbackMode.Minutes:
+                foreach (var (label, value) in TimePresets)
                 {
-                    configuration.LookbackMinutes = value;
+                    if (presets.Next($"{label}##min", configuration.LookbackMinutes == value))
+                    {
+                        configuration.LookbackMinutes = value;
+                        changed = true;
+                    }
+                }
+
+                ImGui.SameLine();
+                var minutes = configuration.LookbackMinutes;
+                ImGui.SetNextItemWidth(110 * Ui.Scale);
+                if (ImGui.InputInt("minutes", ref minutes, 5, 30))
+                {
+                    configuration.LookbackMinutes = Math.Clamp(minutes, 1, 24 * 60);
                     changed = true;
                 }
-            }
+                break;
 
-            ImGui.SameLine();
-            var minutes = configuration.LookbackMinutes;
-            ImGui.SetNextItemWidth(110 * Ui.Scale);
-            if (ImGui.InputInt("minutes", ref minutes, 5, 30))
-            {
-                configuration.LookbackMinutes = Math.Clamp(minutes, 1, 24 * 60);
-                changed = true;
-            }
+            case LookbackMode.SinceLastSummary:
+                Ui.Hint("Only what is new in each channel, or each tell conversation, since you last summarized it.");
+                break;
+
+            default:
+                Ui.Hint("Every message currently held, each time.");
+                break;
         }
+
+        return changed;
+    }
+
+    private void DrawChatTab()
+    {
+        var changed = DrawFilterHeader();
+        if (!configuration.FiltersCollapsed)
+            changed |= DrawFilters();
 
         if (changed)
             configuration.Save();
 
-        var amount = byMessages ? configuration.LookbackMessages : configuration.LookbackMinutes;
-        var selection = plugin.ChatLog.Select(configuration.SelectedChannels, configuration.LookbackMode, amount);
+        Ui.Gap(6);
+        ImGui.Separator();
 
-        ImGui.Dummy(new Vector2(0, 4 * Ui.Scale));
+        var mode = configuration.LookbackMode;
+        var amount = mode == LookbackMode.Messages ? configuration.LookbackMessages : configuration.LookbackMinutes;
+        var selection = plugin.ChatLog.Select(configuration.SelectedChannels, mode, amount, configuration.LastSummaryFor);
+
+        // Channel label -> its messages, in the same order as the channel chips.
+        var groups = selection
+            .GroupBy(ChatLog.GroupOf)
+            .OrderBy(g => ChatLog.OrderOf(g.Key))
+            .ThenBy(g => g.Key, StringComparer.OrdinalIgnoreCase)
+            .Select(g => (Label: g.Key, Entries: g.ToList()))
+            .ToList();
+
+        Ui.Gap(6);
         if (selection.Count == 0)
         {
-            Ui.Hint(configuration.SelectedChannels.Count == 0
-                ? "Pick at least one channel."
+            Ui.Hint(configuration.SelectedChannels.Count == 0 ? "Pick at least one channel."
+                : mode == LookbackMode.SinceLastSummary ? "Nothing new since your last summary."
                 : "Nothing to summarize: no messages match in this game session.");
         }
         else
         {
+            var what = mode == LookbackMode.SinceLastSummary ? "new messages" : "messages";
             var chars = selection.Sum(e => e.Sender.Length + e.Text.Length + 20);
-            Ui.Hint($"{selection.Count} messages  ·  {selection[0].Time:HH:mm} to {selection[^1].Time:HH:mm}  ·  about {chars / 4} tokens");
+            Ui.Hint($"{selection.Count} {what}  ·  {selection[0].Time:HH:mm} to {selection[^1].Time:HH:mm}  ·  about {chars / 4} tokens");
+            if (groups.Count > 1)
+                Ui.Hint(string.Join("  ·  ", groups.Select(g => $"{g.Label} {g.Entries.Count}")));
         }
 
-        if (DrawAction("Summarize chat", selection.Count > 0))
+        var buttonLabel = configuration.SummarizePerChannel && groups.Count > 1
+            ? $"Summarize {groups.Count} channels"
+            : "Summarize chat";
+        if (!DrawAction(buttonLabel, selection.Count > 0))
+            return;
+
+        var readerName = ReaderName();
+        var jobs = new List<SummaryJob>();
+        if (configuration.SummarizePerChannel)
         {
-            var info = $"{selection.Count} chat messages, {selection[0].Time:HH:mm} to {selection[^1].Time:HH:mm}";
-            StartSummary(ChatLog.Format(selection), info);
+            foreach (var (label, entries) in groups)
+            {
+                jobs.Add(new SummaryJob(
+                    label,
+                    ChatLog.Format(entries, readerName),
+                    Describe(entries),
+                    new Dictionary<string, DateTime> { [label] = entries[^1].Time }));
+            }
         }
+        else
+        {
+            jobs.Add(new SummaryJob(
+                groups.Count == 1 ? groups[0].Label : CombinedTab,
+                ChatLog.Format(selection, readerName),
+                Describe(selection),
+                groups.ToDictionary(g => g.Label, g => g.Entries[^1].Time)));
+        }
+
+        StartSummary(jobs);
     }
+
+    private static string Describe(List<ChatEntry> entries) =>
+        $"{entries.Count} messages, {entries[0].Time:HH:mm} to {entries[^1].Time:HH:mm}";
 
     private void DrawPasteTab()
     {
@@ -207,13 +345,19 @@ public class MainWindow : Window, IDisposable
             : $"{pastedText.Length} characters  ·  about {pastedText.Length / 4} tokens");
 
         if (DrawAction("Summarize text", !string.IsNullOrWhiteSpace(pastedText)))
-            StartSummary(pastedText, $"pasted text, {pastedText.Length} characters");
+        {
+            StartSummary([new SummaryJob(
+                PastedTab,
+                pastedText,
+                $"pasted text, {pastedText.Length} characters",
+                new Dictionary<string, DateTime>())]);
+        }
     }
 
     /// <summary>The main button, or a cancel button with progress text while a request is running.</summary>
     private bool DrawAction(string label, bool enabled)
     {
-        ImGui.Dummy(new Vector2(0, 2 * Ui.Scale));
+        Ui.Gap(5);
 
         if (busy)
         {
@@ -222,48 +366,127 @@ public class MainWindow : Window, IDisposable
             ImGui.SameLine();
             ImGui.AlignTextToFramePadding();
             ImGui.PushStyleColor(ImGuiCol.Text, Ui.Muted);
-            ImGui.TextUnformatted("Waiting for the model" + Ui.Dots());
+            ImGui.TextUnformatted(progress + Ui.Dots());
             ImGui.PopStyleColor();
             return false;
         }
 
         using (new DisabledScope(!enabled))
-            return Ui.PrimaryButton(label, ImGui.GetContentRegionAvail().X);
+            return Ui.PrimaryButton(label + "###action", ImGui.GetContentRegionAvail().X);
     }
 
     private void DrawResult()
     {
         var currentError = error;
-        var currentSummary = summary;
+        var all = results;
+
+        // One tab per channel that has a summary, in the same order as the channel chips.
+        var tabs = all.Select(r => r.Title).Distinct().OrderBy(TabOrder).ThenBy(t => t, StringComparer.OrdinalIgnoreCase).ToList();
 
         Ui.Section("Summary");
-        if (currentError.Length == 0 && currentSummary.Length > 0)
+        var clearWidth = ImGui.CalcTextSize("Clear all").X + (ImGui.GetStyle().FramePadding.X * 2);
+        if (all.Count > 0)
         {
-            const string copyLabel = "Copy";
-            var copyWidth = ImGui.CalcTextSize(copyLabel).X + (ImGui.GetStyle().FramePadding.X * 2);
-            ImGui.SameLine(ImGui.GetContentRegionMax().X - copyWidth);
-            if (ImGui.SmallButton(copyLabel))
-                ImGui.SetClipboardText(currentSummary);
+            ImGui.SameLine(ImGui.GetContentRegionMax().X - clearWidth);
+            using (new DisabledScope(busy))
+            {
+                if (ImGui.SmallButton("Clear all"))
+                {
+                    results = [];
+                    error = string.Empty;
+                    SummaryStore.Save(configuration, results);
+                }
+            }
         }
 
-        if (Ui.BeginCard("##summary", new Vector2(-1, -1)))
+        if (currentError.Length > 0)
+            Ui.Colored(Ui.Bad, currentError);
+
+        if (tabs.Count == 0)
         {
-            if (currentError.Length > 0)
-            {
-                Ui.Colored(Ui.Bad, currentError);
-            }
-            else if (currentSummary.Length == 0)
-            {
-                Ui.Hint("Your summary will show up here.");
-            }
-            else
-            {
-                DrawParagraphs(currentSummary);
-                ImGui.Dummy(new Vector2(0, 6 * Ui.Scale));
-                Ui.Hint("From " + summaryInfo);
-            }
+            if (Ui.BeginCard("##empty", new Vector2(-1, -1)))
+                Ui.Hint(busy ? "Working on it" + Ui.Dots() : "Your summary will show up here, one tab per channel.");
+            Ui.EndCard();
+            return;
         }
-        Ui.EndCard();
+
+        var select = tabToSelect;
+        if (select != null)
+            tabToSelect = null;
+
+        if (!ImGui.BeginTabBar("##results"))
+            return;
+
+        foreach (var tab in tabs)
+        {
+            var flags = tab == select ? ImGuiTabItemFlags.SetSelected : ImGuiTabItemFlags.None;
+            var keep = true;
+            var visible = ImGui.BeginTabItem(tab, ref keep, flags);
+            if (!keep)
+            {
+                // The x on the tab was clicked: drop this conversation's summaries.
+                results = results.Where(r => r.Title != tab).ToList();
+                SummaryStore.Save(configuration, results);
+            }
+
+            if (!visible)
+                continue;
+
+            var mine = all.Where(r => r.Title == tab).ToList();
+            if (Ui.BeginCard("##card", new Vector2(-1, -1)))
+            {
+                DrawSection(mine[0], false);
+                if (ImGui.SmallButton("Copy"))
+                    ImGui.SetClipboardText(mine[0].Text);
+
+                if (mine.Count > 1)
+                {
+                    ImGui.Dummy(new Vector2(0, 10 * Ui.Scale));
+                    ImGui.PushStyleColor(ImGuiCol.Text, Ui.Muted);
+                    ImGui.TextUnformatted("EARLIER");
+                    ImGui.PopStyleColor();
+                    foreach (var older in mine.Skip(1))
+                    {
+                        Divider();
+                        DrawSection(older, true);
+                    }
+                }
+            }
+            Ui.EndCard();
+            ImGui.EndTabItem();
+        }
+
+        ImGui.EndTabBar();
+    }
+
+    private static int TabOrder(string tab)
+    {
+        var index = ChatLog.OrderOf(tab);
+        return index != int.MaxValue ? index : tab == CombinedTab ? 1000 : 1001;
+    }
+
+    private static void Divider()
+    {
+        ImGui.Dummy(new Vector2(0, 6 * Ui.Scale));
+        ImGui.Separator();
+        ImGui.Dummy(new Vector2(0, 6 * Ui.Scale));
+    }
+
+    /// <summary>What it covers and when it was made, then the summary text.</summary>
+    private static void DrawSection(SummarySection section, bool old)
+    {
+        ImGui.PushStyleColor(ImGuiCol.Text, old ? Ui.Muted : Ui.AccentHover);
+        var when = section.At.Date == DateTime.Today ? section.At.ToString("HH:mm") : section.At.ToString("d MMM HH:mm");
+        ImGui.TextUnformatted(old ? $"Made {when}" : $"Latest, made {when}");
+        ImGui.PopStyleColor();
+        ImGui.SameLine();
+        ImGui.PushStyleColor(ImGuiCol.Text, Ui.Muted);
+        ImGui.TextUnformatted("·  " + section.Info);
+        ImGui.PopStyleColor();
+        ImGui.Dummy(new Vector2(0, 2 * Ui.Scale));
+
+        DrawParagraphs(section.Text);
+        ImGui.Dummy(new Vector2(0, 4 * Ui.Scale));
     }
 
     /// <summary>One wrapped block per line, with extra room between paragraphs.</summary>
@@ -286,29 +509,59 @@ public class MainWindow : Window, IDisposable
         }
     }
 
-    private void StartSummary(string text, string info)
+    /// <summary>The local character's name. Only call this from the game thread.</summary>
+    private static string? ReaderName() => Plugin.PlayerState.IsLoaded ? Plugin.PlayerState.CharacterName : null;
+
+    /// <summary>Runs the jobs one after another, showing each summary as soon as it arrives.</summary>
+    private void StartSummary(List<SummaryJob> jobs)
     {
         requestCts?.Cancel();
         requestCts?.Dispose();
         var cts = requestCts = new CancellationTokenSource();
+
+        // Read here, on the game thread, not inside the background task.
+        var readerName = ReaderName();
 
         busy = true;
         error = string.Empty;
 
         Task.Run(async () =>
         {
+            var current = string.Empty;
             try
             {
-                var result = await plugin.Llm.SummarizeAsync(text, cts.Token).ConfigureAwait(false);
-                summaryInfo = info;
-                summary = result;
+                for (var i = 0; i < jobs.Count; i++)
+                {
+                    var job = jobs[i];
+                    current = job.Title;
+                    progress = jobs.Count == 1
+                        ? "Waiting for the model"
+                        : $"Summarizing {job.Title} ({i + 1} of {jobs.Count})";
+
+                    var result = await plugin.Llm.SummarizeAsync(job.Text, readerName, cts.Token).ConfigureAwait(false);
+                    results = results.Prepend(new SummarySection(job.Title, result, job.Info, DateTime.Now)).Take(MaxHistory).ToList();
+                    SummaryStore.Save(configuration, results);
+                    if (i == 0)
+                        tabToSelect = job.Title;
+
+                    // Only a summary that worked moves that channel's "since last summary" point.
+                    if (job.CoveredUntil.Count > 0)
+                    {
+                        // Swap in a new dictionary: the window reads this one every frame.
+                        var updated = new Dictionary<string, DateTime>(configuration.LastSummaryTimes);
+                        foreach (var (channel, until) in job.CoveredUntil)
+                            updated[channel] = until;
+                        configuration.LastSummaryTimes = updated;
+                        configuration.Save();
+                    }
+                }
             }
             catch (OperationCanceledException)
             {
             }
             catch (Exception ex)
             {
-                error = "Could not summarize: " + ex.Message;
+                error = $"Could not summarize {current}: {ex.Message}";
                 Plugin.Log.Warning(ex, "Summary request failed");
             }
             finally

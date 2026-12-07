@@ -5,6 +5,7 @@ using System.Text;
 using Dalamud.Game.Chat;
 using Dalamud.Game.Text;
 using Dalamud.Game.Text.SeStringHandling;
+using Dalamud.Game.Text.SeStringHandling.Payloads;
 using FFXIVClientStructs.FFXIV.Client.UI.Misc;
 using Dalamud.Plugin.Services;
 
@@ -40,6 +41,9 @@ public sealed class ChatLog : IDisposable
     ];
 
     private static readonly HashSet<XivChatType> Captured = Channels.SelectMany(c => c.Types).ToHashSet();
+
+    private static readonly Dictionary<XivChatType, string> GroupLabels =
+        Channels.SelectMany(c => c.Types.Select(t => (Type: t, c.Label))).ToDictionary(x => x.Type, x => x.Label);
 
     private readonly IChatGui chatGui;
     private readonly Configuration configuration;
@@ -106,7 +110,7 @@ public sealed class ChatLog : IDisposable
                 continue;
 
             var when = DateTimeOffset.FromUnixTimeSeconds(time).LocalDateTime;
-            found.Add(new ChatEntry(when, type, CleanSender(SeString.Parse(sender).TextValue), text));
+            found.Add(new ChatEntry(when, type, CleanSender(SeString.Parse(sender)), text));
         }
 
         found.Reverse();
@@ -134,8 +138,31 @@ public sealed class ChatLog : IDisposable
             entries.Clear();
     }
 
+    /// <summary>The channel group a chat type belongs to, by its UI label ("Party", "Tells", ...).</summary>
+    public const string TellPrefix = "Tell: ";
+
+    /// <summary>
+    /// The conversation an entry belongs to: its channel label ("Party", "Free Company", ...),
+    /// or for tells one conversation per other player ("Tell: Some Name").
+    /// </summary>
+    public static string GroupOf(ChatEntry entry) => IsTell(entry.Type)
+        ? TellPrefix + entry.Sender
+        : GroupLabels.GetValueOrDefault(entry.Type, entry.Type.ToString());
+
+    /// <summary>Position of a conversation among the channel chips, for stable ordering.</summary>
+    public static int OrderOf(string group)
+    {
+        var label = group.StartsWith(TellPrefix, StringComparison.Ordinal) ? "Tells" : group;
+        var index = Array.FindIndex(Channels, c => c.Label == label);
+        return index >= 0 ? index : int.MaxValue;
+    }
+
+    private static bool IsTell(XivChatType type) => type is XivChatType.TellIncoming or XivChatType.TellOutgoing;
+
     /// <summary>Returns matching entries, oldest first.</summary>
-    public List<ChatEntry> Select(IReadOnlySet<XivChatType> types, LookbackMode mode, int amount)
+    /// <param name="amount">Message count or minutes, for the modes that use one.</param>
+    /// <param name="since">Per channel cutoff, only used by <see cref="LookbackMode.SinceLastSummary"/>.</param>
+    public List<ChatEntry> Select(IReadOnlySet<XivChatType> types, LookbackMode mode, int amount, Func<string, DateTime> since)
     {
         var result = new List<ChatEntry>();
         var cutoff = DateTime.Now - TimeSpan.FromMinutes(amount);
@@ -145,9 +172,12 @@ public sealed class ChatLog : IDisposable
             for (var node = entries.Last; node != null; node = node.Previous)
             {
                 var entry = node.Value;
-                if (mode == LookbackMode.Minutes && entry.Time < cutoff)
+                if (mode == LookbackMode.Minutes && entry.Time <= cutoff)
                     break;
                 if (!types.Contains(entry.Type))
+                    continue;
+                // Each channel has its own cutoff, so keep scanning past older lines of other channels.
+                if (mode == LookbackMode.SinceLastSummary && entry.Time <= since(GroupOf(entry)))
                     continue;
 
                 result.Add(entry);
@@ -160,16 +190,31 @@ public sealed class ChatLog : IDisposable
         return result;
     }
 
-    public static string Format(IEnumerable<ChatEntry> selection)
+    /// <param name="readerName">The local character, used as the speaker of outgoing tells.</param>
+    public static string Format(IEnumerable<ChatEntry> selection, string? readerName)
     {
+        var me = string.IsNullOrWhiteSpace(readerName) ? "Me" : readerName;
         var sb = new StringBuilder();
         foreach (var e in selection)
         {
-            sb.Append('[').Append(e.Time.ToString("HH:mm")).Append("] [").Append(LabelFor(e.Type)).Append("] ");
-            if (e.Type is XivChatType.CustomEmote or XivChatType.StandardEmote)
-                sb.Append(e.Sender).Append(' ').Append(e.Text);
-            else
-                sb.Append(e.Sender).Append(": ").Append(e.Text);
+            sb.Append('[').Append(e.Time.ToString("HH:mm")).Append("] [");
+            switch (e.Type)
+            {
+                // For tells the game puts the other player in the sender field in both directions.
+                case XivChatType.TellIncoming:
+                    sb.Append("Tell with ").Append(e.Sender).Append("] ").Append(e.Sender).Append(": ").Append(e.Text);
+                    break;
+                case XivChatType.TellOutgoing:
+                    sb.Append("Tell with ").Append(e.Sender).Append("] ").Append(me).Append(": ").Append(e.Text);
+                    break;
+                case XivChatType.CustomEmote or XivChatType.StandardEmote:
+                    sb.Append(LabelFor(e.Type)).Append("] ").Append(e.Sender).Append(' ').Append(e.Text);
+                    break;
+                default:
+                    sb.Append(LabelFor(e.Type)).Append("] ").Append(e.Sender).Append(": ").Append(e.Text);
+                    break;
+            }
+
             sb.Append('\n');
         }
 
@@ -178,8 +223,6 @@ public sealed class ChatLog : IDisposable
 
     private static string LabelFor(XivChatType type) => type switch
     {
-        XivChatType.TellIncoming => "Tell from",
-        XivChatType.TellOutgoing => "Tell to",
         XivChatType.CrossParty => "Party",
         _ => type.ToString(),
     };
@@ -194,7 +237,7 @@ public sealed class ChatLog : IDisposable
         if (text.Length == 0)
             return;
 
-        var entry = new ChatEntry(DateTime.Now, type, CleanSender(message.Sender.TextValue), text);
+        var entry = new ChatEntry(DateTime.Now, type, CleanSender(message.Sender), text);
         var max = Math.Max(100, configuration.BufferSize);
 
         lock (sync)
@@ -205,13 +248,39 @@ public sealed class ChatLog : IDisposable
         }
     }
 
-    /// <summary>Strips party-number / friend-group icons the game puts in front of names.</summary>
-    private static string CleanSender(string sender)
+    /// <summary>
+    /// Strips party-number / friend-group icons the game puts in front of names, and writes
+    /// players from another world as "Name@World" (the game runs the two together).
+    /// </summary>
+    private static string CleanSender(SeString sender)
     {
+        var text = sender.TextValue;
         var start = 0;
-        while (start < sender.Length && !char.IsLetter(sender[start]))
+        while (start < text.Length && !char.IsLetter(text[start]))
             start++;
-        var name = sender[start..].Trim();
-        return name.Length == 0 ? "?" : name;
+        var name = text[start..].Trim();
+        if (name.Length == 0)
+            return "?";
+
+        // Best source: the player link inside the name, which carries name and world separately.
+        var player = sender.Payloads.OfType<PlayerPayload>().FirstOrDefault();
+        if (player != null && player.PlayerName.Length > 0)
+        {
+            var world = player.World.ValueNullable?.Name.ToString() ?? string.Empty;
+            return world.Length > 0 && name != player.PlayerName && name.EndsWith(world, StringComparison.Ordinal)
+                ? $"{player.PlayerName}@{world}"
+                : player.PlayerName;
+        }
+
+        // No link: character names never have a capital right after a lowercase letter,
+        // so one at the end of the surname is where the world name starts.
+        var lastSpace = name.LastIndexOf(' ');
+        for (var i = name.Length - 1; i > lastSpace + 1; i--)
+        {
+            if (char.IsUpper(name[i]) && char.IsLower(name[i - 1]))
+                return $"{name[..i]}@{name[i..]}";
+        }
+
+        return name;
     }
 }

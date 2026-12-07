@@ -18,16 +18,16 @@ It talks to any OpenAI-compatible chat completions endpoint, such as llama.cpp, 
 
 ## Use
 
-1. Run `/summarize config` and fill in the **Connection** tab: your endpoint URL (for example `http://localhost:11434/v1`), a token if your server needs one, and a model. **Test connection** checks it and loads the model list.
-2. Run `/summarize`, choose channels and how far back to go, and press **Summarize chat**.
+1. Run `/summarize config` and pick a service on the **Connection** tab: **Custom / local** for your own server (enter its URL, for example `http://localhost:11434/v1`), or **OpenRouter**, **DeepSeek** or **OpenAI** (paste an API key). **Test connection** checks it and loads the model list.
+2. Run `/summarize`, choose channels and how far back to go, and press **Summarize chat**. "Since last summary" covers only what is new since you last summarized; the other choices are a number of messages, a time span, or everything held.
 
 The **Pasted text** tab does the same for anything on your clipboard. The tone and layout of the recap come from the instructions on the **Summary** settings tab, which you can rewrite.
 
-Chat history covers the current game session. It survives a plugin reload but not a game restart.
+Each channel is summarized on its own and gets its own result tab; tells get one per player. Chat history covers the current game session and is never written to disk. Finished summaries are saved in the plugin's config folder so the tabs come back after a reload, which you can turn off on the **Chat log** settings tab.
 
 ## No local LLM?
 
-Any hosted service with an OpenAI-compatible API works. Sign up, create an API key, and put the key in the **API token** field. [DeepSeek](https://platform.deepseek.com) is a cheap place to start; a few options:
+OpenRouter, DeepSeek and OpenAI are built in: sign up, create an API key, pick the service and paste the key. [DeepSeek](https://platform.deepseek.com) is a cheap place to start. Any other hosted service with an OpenAI-compatible API works through **Custom / local** with its endpoint URL:
 
 | Service | Endpoint URL |
 | --- | --- |

@@ -75,37 +75,63 @@ public class ConfigWindow : Window, IDisposable
     {
         var changed = false;
 
-        Ui.Section("OpenAI-compatible server");
-
-        Ui.FieldLabel("Endpoint URL");
-        var endpoint = configuration.Endpoint;
-        ImGui.SetNextItemWidth(-1);
-        if (ImGui.InputTextWithHint("##endpoint", "http://localhost:11434/v1", ref endpoint, 512))
+        Ui.Section("Service");
+        var flow = default(Ui.ChipFlow);
+        foreach (var (service, info) in Configuration.Services)
         {
-            configuration.Endpoint = endpoint;
-            changed = true;
+            if (flow.Next(info.Label, configuration.Service == service) && configuration.Service != service)
+            {
+                configuration.Service = service;
+                models = [];
+                testStatus = string.Empty;
+                changed = true;
+            }
         }
-        Ui.Hint("The base URL ending in /v1, or the full /chat/completions URL.");
 
-        Ui.FieldLabel("API token");
-        var token = configuration.ApiToken;
+        var custom = configuration.Service == LlmService.Custom;
+        var active = Configuration.Services[configuration.Service];
+        Ui.Hint(custom
+            ? "Your own server, local or remote. Anything that speaks the OpenAI API works: llama.cpp, Ollama, LM Studio, vLLM and others."
+            : $"{active.Label} is a hosted service that speaks the OpenAI API. It needs an API key, and the chat you summarize is sent to it.");
+
+        if (custom)
+        {
+            Ui.FieldLabel("Endpoint URL");
+            var endpoint = configuration.Endpoint;
+            ImGui.SetNextItemWidth(-1);
+            if (ImGui.InputTextWithHint("##endpoint", "http://localhost:11434/v1", ref endpoint, 512))
+            {
+                configuration.Endpoint = endpoint;
+                changed = true;
+            }
+            Ui.Hint("The base URL ending in /v1, or the full /chat/completions URL.");
+        }
+
+        Ui.FieldLabel(custom ? "API token" : "API key");
+        var token = configuration.ActiveToken();
         ImGui.SetNextItemWidth(-80 * Ui.Scale);
         var tokenFlags = showToken ? ImGuiInputTextFlags.None : ImGuiInputTextFlags.Password;
-        if (ImGui.InputTextWithHint("##token", "optional", ref token, 512, tokenFlags))
+        if (ImGui.InputTextWithHint("##token", custom ? "optional" : "paste your key here", ref token, 512, tokenFlags))
         {
-            configuration.ApiToken = token;
+            configuration.SetActiveToken(token);
             changed = true;
         }
         ImGui.SameLine();
         ImGui.Checkbox("Show", ref showToken);
-        Ui.Hint("Sent as a Bearer token. Stored in plain text in the plugin's config file.");
+        if (!custom)
+        {
+            if (ImGui.SmallButton($"Get a key from {active.Label}"))
+                Dalamud.Utility.Util.OpenLink(active.KeyUrl);
+            ImGui.SameLine();
+        }
+        Ui.Hint("Stored in plain text in the plugin's config file.");
 
         Ui.FieldLabel("Model");
-        var model = configuration.Model;
+        var model = configuration.ActiveModel();
         ImGui.SetNextItemWidth(-80 * Ui.Scale);
-        if (ImGui.InputTextWithHint("##model", "empty = the server's default model", ref model, 256))
+        if (ImGui.InputTextWithHint("##model", custom ? "empty = the server's default model" : "test the connection, then pick one", ref model, 256))
         {
-            configuration.Model = model;
+            configuration.SetActiveModel(model);
             changed = true;
         }
         ImGui.SameLine();
@@ -117,9 +143,9 @@ public class ConfigWindow : Window, IDisposable
                 Ui.Hint("Test the connection to load the list.");
             foreach (var m in currentModels)
             {
-                if (ImGui.Selectable(m, m == configuration.Model))
+                if (ImGui.Selectable(m, m == configuration.ActiveModel()))
                 {
-                    configuration.Model = m;
+                    configuration.SetActiveModel(m);
                     changed = true;
                 }
             }
@@ -240,6 +266,17 @@ public class ConfigWindow : Window, IDisposable
         ImGui.SameLine();
         ImGui.AlignTextToFramePadding();
         Ui.Hint($"{count} held right now.");
+
+        Ui.Section("Summaries");
+        var remember = configuration.RememberSummaries;
+        if (ImGui.Checkbox("Keep summaries after a reload", ref remember))
+        {
+            configuration.RememberSummaries = remember;
+            changed = true;
+            if (!remember)
+                SummaryStore.Delete();
+        }
+        Ui.Hint("On: finished summaries are saved to a file in the plugin's config folder, so the result tabs come back after a plugin reload or game restart. The chat itself is never saved. Turning this off deletes the file.");
 
         return changed;
     }

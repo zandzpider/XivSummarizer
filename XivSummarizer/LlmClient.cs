@@ -24,12 +24,12 @@ public sealed class LlmClient : IDisposable
 
     public void Dispose() => http.Dispose();
 
-    public async Task<string> SummarizeAsync(string text, CancellationToken ct)
+    public async Task<string> SummarizeAsync(string text, string? readerName, CancellationToken ct)
     {
         var body = new JsonObject
         {
             ["messages"] = new JsonArray(
-                new JsonObject { ["role"] = "system", ["content"] = configuration.SystemPrompt },
+                new JsonObject { ["role"] = "system", ["content"] = configuration.SystemPrompt + ReaderNote(readerName) },
                 new JsonObject { ["role"] = "user", ["content"] = text }),
             ["max_tokens"] = configuration.MaxTokens,
             ["stream"] = false,
@@ -37,8 +37,8 @@ public sealed class LlmClient : IDisposable
         // Left out by default so the server's own sampling settings for the model apply.
         if (configuration.OverrideTemperature)
             body["temperature"] = Math.Round(configuration.Temperature, 2);
-        if (!string.IsNullOrWhiteSpace(configuration.Model))
-            body["model"] = configuration.Model.Trim();
+        if (!string.IsNullOrWhiteSpace(configuration.ActiveModel()))
+            body["model"] = configuration.ActiveModel().Trim();
 
         using var request = CreateRequest(HttpMethod.Post, "chat/completions");
         request.Content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json");
@@ -57,6 +57,11 @@ public sealed class LlmClient : IDisposable
         return StripMarkdown(StripThinking(content)).Trim();
     }
 
+    /// <summary>Without this the model guesses which person "you" is, and gets it wrong.</summary>
+    private static string ReaderNote(string? readerName) => string.IsNullOrWhiteSpace(readerName)
+        ? "\n\nYou do not know which of these people the reader is, so never write \"you\"; refer to everyone by name."
+        : $"\n\nThe reader is {readerName.Trim()}. Lines under that name are the reader's own; call the reader \"you\" and everyone else by name. If that name does not appear, refer to everyone by name.";
+
     public async Task<List<string>> ListModelsAsync(CancellationToken ct)
     {
         using var request = CreateRequest(HttpMethod.Get, "models");
@@ -70,9 +75,9 @@ public sealed class LlmClient : IDisposable
 
     private HttpRequestMessage CreateRequest(HttpMethod method, string path)
     {
-        var request = new HttpRequestMessage(method, BuildUrl(configuration.Endpoint, path));
-        if (!string.IsNullOrWhiteSpace(configuration.ApiToken))
-            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", configuration.ApiToken.Trim());
+        var request = new HttpRequestMessage(method, BuildUrl(configuration.ActiveEndpoint(), path));
+        if (!string.IsNullOrWhiteSpace(configuration.ActiveToken()))
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", configuration.ActiveToken().Trim());
         return request;
     }
 

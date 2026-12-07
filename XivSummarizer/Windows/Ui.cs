@@ -30,6 +30,9 @@ internal static class Ui
         ImGui.PopStyleColor();
     }
 
+    /// <summary>Vertical breathing room, in unscaled pixels.</summary>
+    public static void Gap(float pixels) => ImGui.Dummy(new Vector2(0, pixels * Scale));
+
     /// <summary>Plain caption directly above a single field.</summary>
     public static void FieldLabel(string text)
     {
