@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project Sdk="Dalamud.NET.Sdk/15.0.0">
+  <PropertyGroup>
+    <Version>0.1.0.0</Version>
+    <Author>zandzpider</Author>
+    <Name>Chat Summarizer</Name>
+    <Punchline>Summarize recent chat or pasted text with your own LLM.</Punchline>
+    <Description>Keeps a rolling log of chat (say, party, FC, linkshells, ...) and summarizes the last N messages or minutes of it, or any text you paste in.
+Talks to any OpenAI-compatible chat completions endpoint (llama.cpp, Ollama, LM Studio, vLLM, ...) with an optional API token.</Description>
+    <RepoUrl>https://github.com/zandzpider/XivSummarizer</RepoUrl>
+    <Tags>chat;summary;llm;ai</Tags>
+  </PropertyGroup>
+</Project>

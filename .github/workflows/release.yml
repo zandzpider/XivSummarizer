@@ -1,0 +1,108 @@
+name: Build and release
+
+# Every push to main is built and the plugin zip is kept as a workflow artifact.
+# When <Version> in XivSummarizer.csproj has no matching tag yet, the build is also
+# published as a GitHub release and repo.json is updated to point at it.
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - repo.json
+      - '**.md'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Install .NET
+        uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Download Dalamud
+        run: |
+          Invoke-WebRequest -Uri https://goatcorp.github.io/dalamud-distrib/latest.zip -OutFile dalamud.zip
+          Expand-Archive -Force dalamud.zip "$env:AppData\XIVLauncher\addon\Hooks\dev"
+          Remove-Item dalamud.zip
+
+      - name: Build
+        run: dotnet build XivSummarizer.slnx --configuration Release
+
+      - name: Package
+        id: package
+        run: |
+          $out = 'XivSummarizer/bin/x64/Release/XivSummarizer'
+          $version = (Get-Content "$out/XivSummarizer.json" -Raw | ConvertFrom-Json).AssemblyVersion
+          Copy-Item "$out/latest.zip" XivSummarizer.zip
+
+          $tagExists = [bool](git ls-remote --tags origin "refs/tags/$version")
+          "version=$version" >> $env:GITHUB_OUTPUT
+          "release=$((-not $tagExists).ToString().ToLower())" >> $env:GITHUB_OUTPUT
+          Write-Host "Version $version, new release: $(-not $tagExists)"
+
+      - name: Upload build
+        uses: actions/upload-artifact@v4
+        with:
+          name: XivSummarizer-${{ steps.package.outputs.version }}
+          path: XivSummarizer.zip
+          if-no-files-found: error
+
+      - name: Create release
+        if: steps.package.outputs.release == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.package.outputs.version }}
+        run: gh release create $env:VERSION XivSummarizer.zip --title "Chat Summarizer $env:VERSION" --generate-notes --target $env:GITHUB_SHA
+
+      - name: Update repo.json
+        if: steps.package.outputs.release == 'true'
+        env:
+          VERSION: ${{ steps.package.outputs.version }}
+        run: |
+          $manifest = Get-Content XivSummarizer/bin/x64/Release/XivSummarizer/XivSummarizer.json -Raw | ConvertFrom-Json
+          $repoUrl = "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY"
+          $download = "$repoUrl/releases/download/$env:VERSION/XivSummarizer.zip"
+
+          $entry = [ordered]@{
+            Author                 = $manifest.Author
+            Name                   = $manifest.Name
+            Punchline              = $manifest.Punchline
+            Description            = $manifest.Description
+            Tags                   = $manifest.Tags
+            InternalName           = $manifest.InternalName
+            AssemblyVersion        = $env:VERSION
+            TestingAssemblyVersion = $env:VERSION
+            RepoUrl                = $repoUrl
+            ApplicableVersion      = $manifest.ApplicableVersion
+            DalamudApiLevel        = $manifest.DalamudApiLevel
+            IsHide                 = $false
+            IsTestingExclusive     = $false
+            DownloadCount          = 0
+            LastUpdate             = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+            DownloadLinkInstall    = $download
+            DownloadLinkTesting    = $download
+            DownloadLinkUpdate     = $download
+          }
+          ConvertTo-Json -InputObject @($entry) -Depth 5 | Set-Content repo.json -Encoding utf8NoBOM
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add repo.json
+          git commit -m "Update repo.json for $env:VERSION [skip ci]"
+          git push origin HEAD:main

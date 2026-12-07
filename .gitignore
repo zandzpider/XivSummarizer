@@ -1,0 +1,10 @@
+# Build output
+bin/
+obj/
+*.zip
+
+# IDE and local tooling
+.vs/
+.idea/
+.claude/
+*.user
