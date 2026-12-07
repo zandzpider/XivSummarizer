@@ -25,6 +25,19 @@ The **Pasted text** tab does the same for anything on your clipboard. The tone a
 
 Chat history covers the current game session. It survives a plugin reload but not a game restart.
 
+## No local LLM?
+
+Any hosted service with an OpenAI-compatible API works. Sign up, create an API key, and put the key in the **API token** field. [DeepSeek](https://platform.deepseek.com) is a cheap place to start; a few options:
+
+| Service | Endpoint URL |
+| --- | --- |
+| [DeepSeek](https://platform.deepseek.com) | `https://api.deepseek.com` |
+| [OpenRouter](https://openrouter.ai) | `https://openrouter.ai/api/v1` |
+| [Groq](https://console.groq.com) | `https://api.groq.com/openai/v1` |
+| [OpenAI](https://platform.openai.com) | `https://api.openai.com/v1` |
+
+Press **Test connection** to load the service's model list and pick one. Hosted services usually charge per use, and the chat you summarize is sent to them, so keep that in mind for private conversations.
+
 ## Build from source
 
 You need the .NET 10 SDK and a Dalamud install from XIVLauncher (the build reads it from `%AppData%\XIVLauncher\addon\Hooks\dev`).
