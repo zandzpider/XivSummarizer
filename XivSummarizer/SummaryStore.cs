@@ -3,11 +3,23 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace XivSummarizer;
 
 /// <summary>One finished summary. Title is the tab it belongs to.</summary>
-public sealed record SummarySection(string Title, string Text, string Info, DateTime At);
+public sealed record SummarySection(string Title, string Text, string Info, DateTime At)
+{
+    /// <summary>
+    /// The text the model was given. Kept in memory only, so it is gone after a plugin reload:
+    /// the chat itself is never written to disk.
+    /// </summary>
+    [JsonIgnore]
+    public string? Source { get; init; }
+
+    /// <summary>The players who spoke in the summarized chat, so their names can be coloured in the text.</summary>
+    public IReadOnlyList<string>? Names { get; init; }
+}
 
 /// <summary>
 /// Keeps finished summaries in a file next to the plugin config, so the result tabs come back

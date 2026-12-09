@@ -44,7 +44,7 @@ public class MainWindow : Window, IDisposable
     private volatile string? tabToSelect;
 
     /// <summary>One piece of work for the model: a channel's messages, or the pasted text.</summary>
-    private sealed record SummaryJob(string Title, string Text, string Info, IReadOnlyDictionary<string, DateTime> CoveredUntil);
+    private sealed record SummaryJob(string Title, string Text, string Info, IReadOnlyDictionary<string, DateTime> CoveredUntil, IReadOnlyList<string> Names);
 
     public MainWindow(Plugin plugin) : base("Chat Summarizer###XivSummarizerMain")
     {
@@ -303,7 +303,8 @@ public class MainWindow : Window, IDisposable
                     label,
                     ChatLog.Format(entries, readerName),
                     Describe(entries),
-                    new Dictionary<string, DateTime> { [label] = entries[^1].Time }));
+                    new Dictionary<string, DateTime> { [label] = entries[^1].Time },
+                    NamesIn(entries)));
             }
         }
         else
@@ -312,11 +313,15 @@ public class MainWindow : Window, IDisposable
                 groups.Count == 1 ? groups[0].Label : CombinedTab,
                 ChatLog.Format(selection, readerName),
                 Describe(selection),
-                groups.ToDictionary(g => g.Label, g => g.Entries[^1].Time)));
+                groups.ToDictionary(g => g.Label, g => g.Entries[^1].Time),
+                NamesIn(selection)));
         }
 
         StartSummary(jobs);
     }
+
+    private static List<string> NamesIn(List<ChatEntry> entries) =>
+        entries.Select(e => e.Sender).Where(s => s != "?").Distinct().ToList();
 
     private static string Describe(List<ChatEntry> entries) =>
         $"{entries.Count} messages, {entries[0].Time:HH:mm} to {entries[^1].Time:HH:mm}";
@@ -350,7 +355,8 @@ public class MainWindow : Window, IDisposable
                 PastedTab,
                 pastedText,
                 $"pasted text, {pastedText.Length} characters",
-                new Dictionary<string, DateTime>())]);
+                new Dictionary<string, DateTime>(),
+                [])]);
         }
     }
 
@@ -438,6 +444,8 @@ public class MainWindow : Window, IDisposable
                 DrawSection(mine[0], false);
                 if (ImGui.SmallButton("Copy"))
                     ImGui.SetClipboardText(mine[0].Text);
+                ImGui.SameLine();
+                DrawSourceButton(mine[0]);
 
                 if (mine.Count > 1)
                 {
@@ -445,10 +453,13 @@ public class MainWindow : Window, IDisposable
                     ImGui.PushStyleColor(ImGuiCol.Text, Ui.Muted);
                     ImGui.TextUnformatted("EARLIER");
                     ImGui.PopStyleColor();
-                    foreach (var older in mine.Skip(1))
+                    for (var i = 1; i < mine.Count; i++)
                     {
                         Divider();
-                        DrawSection(older, true);
+                        DrawSection(mine[i], true);
+                        ImGui.PushID(i);
+                        DrawSourceButton(mine[i]);
+                        ImGui.PopID();
                     }
                 }
             }
@@ -457,6 +468,19 @@ public class MainWindow : Window, IDisposable
         }
 
         ImGui.EndTabBar();
+    }
+
+    /// <summary>Opens the messages the summary was made from. They only last until the plugin reloads.</summary>
+    private void DrawSourceButton(SummarySection section)
+    {
+        using (new DisabledScope(section.Source == null))
+        {
+            if (ImGui.SmallButton("Show messages"))
+                plugin.ShowSource(section);
+        }
+
+        if (section.Source == null && ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
+            ImGui.SetTooltip("The messages behind this summary are gone: chat is only kept in memory, never saved to disk.");
     }
 
     private static int TabOrder(string tab)
@@ -485,28 +509,8 @@ public class MainWindow : Window, IDisposable
         ImGui.PopStyleColor();
         ImGui.Dummy(new Vector2(0, 2 * Ui.Scale));
 
-        DrawParagraphs(section.Text);
+        NameText.Draw(section);
         ImGui.Dummy(new Vector2(0, 4 * Ui.Scale));
-    }
-
-    /// <summary>One wrapped block per line, with extra room between paragraphs.</summary>
-    private static void DrawParagraphs(string text)
-    {
-        var gap = new Vector2(0, ImGui.GetTextLineHeight() * 0.6f);
-        var pendingGap = false;
-        foreach (var line in text.Split('\n'))
-        {
-            if (string.IsNullOrWhiteSpace(line))
-            {
-                pendingGap = true;
-                continue;
-            }
-
-            if (pendingGap)
-                ImGui.Dummy(gap);
-            pendingGap = false;
-            ImGui.TextWrapped(line.Trim());
-        }
     }
 
     /// <summary>The local character's name. Only call this from the game thread.</summary>
@@ -539,7 +543,7 @@ public class MainWindow : Window, IDisposable
                         : $"Summarizing {job.Title} ({i + 1} of {jobs.Count})";
 
                     var result = await plugin.Llm.SummarizeAsync(job.Text, readerName, cts.Token).ConfigureAwait(false);
-                    results = results.Prepend(new SummarySection(job.Title, result, job.Info, DateTime.Now)).Take(MaxHistory).ToList();
+                    results = results.Prepend(new SummarySection(job.Title, result, job.Info, DateTime.Now) { Source = job.Text, Names = job.Names }).Take(MaxHistory).ToList();
                     SummaryStore.Save(configuration, results);
                     if (i == 0)
                         tabToSelect = job.Title;

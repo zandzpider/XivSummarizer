@@ -2,6 +2,12 @@
 
 The section for a version becomes the notes of its GitHub release. Add one whenever `<Version>` is raised.
 
+## 0.1.2.0
+
+- "Show messages" on a summary opens the chat it was made from in its own window, where you can select and copy the text.
+- Player names in a summary are coloured, one colour per player, so it is easier to see who did what.
+- The messages behind a summary are kept until the plugin reloads; they are never saved to disk.
+
 ## 0.1.1.0
 
 - Pick your AI service in settings: your own local server, OpenRouter, DeepSeek or OpenAI.

@@ -26,6 +26,7 @@ public sealed class Plugin : IDalamudPlugin
     public readonly WindowSystem WindowSystem = new("XivSummarizer");
     private ConfigWindow ConfigWindow { get; }
     private MainWindow MainWindow { get; }
+    private SourceWindow SourceWindow { get; }
 
     public Plugin()
     {
@@ -38,6 +39,8 @@ public sealed class Plugin : IDalamudPlugin
         MainWindow = new MainWindow(this);
         WindowSystem.AddWindow(ConfigWindow);
         WindowSystem.AddWindow(MainWindow);
+        SourceWindow = new SourceWindow();
+        WindowSystem.AddWindow(SourceWindow);
 
         CommandManager.AddHandler(CommandName, new CommandInfo(OnCommand)
         {
@@ -74,4 +77,7 @@ public sealed class Plugin : IDalamudPlugin
 
     public void ToggleConfigUi() => ConfigWindow.Toggle();
     public void ToggleMainUi() => MainWindow.Toggle();
+
+    /// <summary>Opens the window with the messages a summary was made from.</summary>
+    public void ShowSource(SummarySection section) => SourceWindow.Show(section);
 }
