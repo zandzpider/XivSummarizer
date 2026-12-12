@@ -203,14 +203,27 @@ public class ConfigWindow : Window, IDisposable
             configuration.MaxTokens = Math.Clamp(maxTokens, 32, 32000);
             changed = true;
         }
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip("Only the summary itself counts. A model that thinks first can reason for as long as it needs.");
+
+        var thinking = configuration.Thinking;
+        if (ImGui.Checkbox("Let the model think before it answers", ref thinking))
+        {
+            configuration.Thinking = thinking;
+            changed = true;
+        }
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip("Off: the summary starts right away, which is much faster and cheaper.\nOn: slower; can be a little better at who did what in a long or messy chat.\nSome models always think, or never do, whatever is set here.");
 
         var timeout = configuration.TimeoutSeconds;
         ImGui.SetNextItemWidth(inputWidth);
-        if (ImGui.InputInt("Give up after, in seconds", ref timeout, 10, 60))
+        if (ImGui.InputInt("Give up after, in seconds of silence", ref timeout, 10, 60))
         {
             configuration.TimeoutSeconds = Math.Clamp(timeout, 5, 3600);
             changed = true;
         }
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip("How long the server may send nothing at all. A model that is still thinking or writing is not cut off.");
 
         var overrideTemperature = configuration.OverrideTemperature;
         if (ImGui.Checkbox("Set my own temperature", ref overrideTemperature))

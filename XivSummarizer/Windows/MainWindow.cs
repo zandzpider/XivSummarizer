@@ -39,6 +39,10 @@ public class MainWindow : Window, IDisposable
     private volatile bool busy;
     private volatile string progress = string.Empty;
     private volatile string error = string.Empty;
+    // What the model has sent so far for the request that is running.
+    private volatile string liveTitle = string.Empty;
+    private volatile string liveReasoning = string.Empty;
+    private volatile string liveAnswer = string.Empty;
     // Every summary made this session, newest first. Each one is shown in the tab named by its Title.
     private volatile IReadOnlyList<SummarySection> results = [];
     private volatile string? tabToSelect;
@@ -408,13 +412,23 @@ public class MainWindow : Window, IDisposable
         if (currentError.Length > 0)
             Ui.Colored(Ui.Bad, currentError);
 
+        var live = busy && (liveReasoning.Length > 0 || liveAnswer.Length > 0);
         if (tabs.Count == 0)
         {
+            if (live)
+            {
+                DrawLive(new Vector2(-1, -1));
+                return;
+            }
+
             if (Ui.BeginCard("##empty", new Vector2(-1, -1)))
                 Ui.Hint(busy ? "Working on it" + Ui.Dots() : "Your summary will show up here, one tab per channel.");
             Ui.EndCard();
             return;
         }
+
+        if (live)
+            DrawLive(new Vector2(-1, Math.Min(170 * Ui.Scale, ImGui.GetContentRegionAvail().Y * 0.5f)));
 
         var select = tabToSelect;
         if (select != null)
@@ -468,6 +482,34 @@ public class MainWindow : Window, IDisposable
         }
 
         ImGui.EndTabBar();
+    }
+
+    /// <summary>The model's reasoning, then its answer, as they arrive. Follows the newest text unless scrolled up.</summary>
+    private void DrawLive(Vector2 size)
+    {
+        var reasoning = liveReasoning;
+        var answer = liveAnswer;
+
+        if (Ui.BeginCard("##live", size))
+        {
+            ImGui.PushStyleColor(ImGuiCol.Text, Ui.AccentHover);
+            ImGui.TextUnformatted((answer.Length > 0 ? "Writing" : "Thinking") + (liveTitle.Length > 0 ? "  ·  " + liveTitle : string.Empty));
+            ImGui.PopStyleColor();
+            ImGui.Dummy(new Vector2(0, 2 * Ui.Scale));
+
+            if (reasoning.Length > 0)
+                Ui.Hint(reasoning.Trim());
+            if (answer.Length > 0)
+            {
+                if (reasoning.Length > 0)
+                    Divider();
+                ImGui.TextWrapped(answer);
+            }
+
+            if (ImGui.GetScrollY() >= ImGui.GetScrollMaxY() - (20 * Ui.Scale))
+                ImGui.SetScrollHereY(1f);
+        }
+        Ui.EndCard();
     }
 
     /// <summary>Opens the messages the summary was made from. They only last until the plugin reloads.</summary>
@@ -542,7 +584,20 @@ public class MainWindow : Window, IDisposable
                         ? "Waiting for the model"
                         : $"Summarizing {job.Title} ({i + 1} of {jobs.Count})";
 
-                    var result = await plugin.Llm.SummarizeAsync(job.Text, readerName, cts.Token).ConfigureAwait(false);
+                    liveTitle = jobs.Count == 1 ? string.Empty : job.Title;
+                    liveReasoning = liveAnswer = string.Empty;
+                    var waiting = progress;
+                    var result = await plugin.Llm.SummarizeAsync(job.Text, readerName, (reasoning, answer) =>
+                    {
+                        if (cts.IsCancellationRequested)
+                            return;
+                        liveReasoning = reasoning;
+                        liveAnswer = answer;
+                        if (jobs.Count == 1)
+                            progress = answer.Length > 0 ? "Writing" : "Thinking";
+                    }, cts.Token).ConfigureAwait(false);
+                    progress = waiting;
+                    liveReasoning = liveAnswer = string.Empty;
                     results = results.Prepend(new SummarySection(job.Title, result, job.Info, DateTime.Now) { Source = job.Text, Names = job.Names }).Take(MaxHistory).ToList();
                     SummaryStore.Save(configuration, results);
                     if (i == 0)
@@ -570,7 +625,12 @@ public class MainWindow : Window, IDisposable
             }
             finally
             {
-                busy = false;
+                // A newer request may already be running; leave its state alone.
+                if (requestCts == cts)
+                {
+                    busy = false;
+                    liveReasoning = liveAnswer = string.Empty;
+                }
             }
         });
     }

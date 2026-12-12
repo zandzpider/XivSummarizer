@@ -2,6 +2,13 @@
 
 The section for a version becomes the notes of its GitHub release. Add one whenever `<Version>` is raised.
 
+## 0.1.3.0
+
+- The summary now appears as it is written, and when a model thinks first you can read its reasoning while you wait.
+- New setting "Let the model think before it answers", off by default. Off is much faster and cheaper; on can be a little better with long or messy chats. Some models always think, or never do, whatever is set.
+- "Longest answer, in tokens" now counts only the summary itself, not the model's reasoning.
+- "Give up after" now means seconds of silence from the server, so a model that is still thinking or writing is not cut off.
+
 ## 0.1.2.0
 
 - "Show messages" on a summary opens the chat it was made from in its own window, where you can select and copy the text.

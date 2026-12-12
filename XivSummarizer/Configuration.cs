@@ -98,6 +98,9 @@ public class Configuration : IPluginConfiguration
     public bool OverrideTemperature { get; set; }
     public float Temperature { get; set; } = 0.7f;
     public int MaxTokens { get; set; } = 600;
+
+    /// <summary>Off: the server is asked to skip reasoning, which is much faster.</summary>
+    public bool Thinking { get; set; }
     public int TimeoutSeconds { get; set; } = 120;
 
     // Chat capture
