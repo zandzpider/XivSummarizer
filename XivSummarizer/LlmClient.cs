@@ -61,7 +61,9 @@ public sealed class LlmClient : IDisposable
             if (!response.IsSuccessStatusCode)
             {
                 var payload = await response.Content.ReadAsStringAsync(timeout.Token).ConfigureAwait(false);
-                throw new InvalidOperationException($"HTTP {(int)response.StatusCode} from {request.RequestUri}: {Shorten(payload)}");
+                if (IsUnknownModel((int)response.StatusCode, payload))
+                    throw new UnknownModelException(configuration.ActiveModel().Trim());
+                throw new InvalidOperationException($"HTTP {(int)response.StatusCode} from {request.RequestUri}: {ErrorText(payload)}");
             }
 
             await using var stream = await response.Content.ReadAsStreamAsync(timeout.Token).ConfigureAwait(false);
@@ -97,7 +99,7 @@ public sealed class LlmClient : IDisposable
                 }
 
                 if (chunk?["error"] is { } streamError)
-                    throw new InvalidOperationException($"{request.RequestUri} reported an error: {Shorten(streamError["message"]?.ToString() ?? streamError.ToJsonString())}");
+                    throw new InvalidOperationException($"{request.RequestUri} reported an error: {ErrorText(chunk.ToJsonString())}");
 
                 var delta = (chunk?["choices"] as JsonArray)?.FirstOrDefault()?["delta"];
                 var thought = ContentToString(delta?["reasoning_content"]) ?? ContentToString(delta?["reasoning"]);
@@ -232,7 +234,7 @@ public sealed class LlmClient : IDisposable
             using var response = await http.SendAsync(request, timeout.Token).ConfigureAwait(false);
             var payload = await response.Content.ReadAsStringAsync(timeout.Token).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
-                throw new InvalidOperationException($"HTTP {(int)response.StatusCode} from {request.RequestUri}: {Shorten(payload)}");
+                throw new InvalidOperationException($"HTTP {(int)response.StatusCode} from {request.RequestUri}: {ErrorText(payload)}");
 
             try
             {
@@ -324,4 +326,43 @@ public sealed class LlmClient : IDisposable
     }
 
     private static string Shorten(string s) => s.Length <= 300 ? s : s[..300] + "...";
+
+    /// <summary>The server's own words from an error body, without the JSON around them; the body itself when it has no message.</summary>
+    internal static string ErrorText(string payload)
+    {
+        try
+        {
+            var json = JsonNode.Parse(payload);
+            var error = json?["error"];
+            var message = error is JsonObject
+                ? error["message"] ?? error["detail"]
+                : error ?? json?["message"] ?? json?["detail"];
+            var text = message is JsonValue value && value.TryGetValue<string>(out var s) ? s : message?.ToJsonString();
+            if (!string.IsNullOrWhiteSpace(text))
+                return Shorten(text.Trim());
+        }
+        catch (Exception e) when (e is JsonException or InvalidOperationException)
+        {
+            // Not JSON, or not shaped like an error: show it as it came.
+        }
+
+        return Shorten(payload.Trim());
+    }
+
+    /// <summary>Servers word it differently, but they all name the model and say it is not there.</summary>
+    internal static bool IsUnknownModel(int status, string payload)
+    {
+        if (status is not (400 or 404 or 422) || !payload.Contains("model", StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        string[] signs = ["invalid model", "not a valid model", "unknown model", "no such model", "not found", "does not exist", "no endpoints found"];
+        return signs.Any(s => payload.Contains(s, StringComparison.OrdinalIgnoreCase));
+    }
+}
+
+/// <summary>The server does not have the model named in the settings.</summary>
+public sealed class UnknownModelException(string model) : Exception(model.Length == 0
+    ? "The server wants a model name and none is set. Pick one in the settings."
+    : $"The server has no model called \"{model}\". Pick one in the settings.")
+{
 }

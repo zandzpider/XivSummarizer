@@ -19,6 +19,9 @@ public class ConfigWindow : Window, IDisposable
     private volatile bool testOk;
     private volatile string testStatus = string.Empty;
     private volatile List<string> models = [];
+    private bool selectConnection;
+    // Set when a summary failed on the model name; the list is then shown in the open until a listed model is chosen.
+    private bool pickingModel;
 
     public ConfigWindow(Plugin plugin) : base("Chat Summarizer Settings###XivSummarizerConfig")
     {
@@ -40,13 +43,26 @@ public class ConfigWindow : Window, IDisposable
         disposeCts.Dispose();
     }
 
+    /// <summary>Opens on the Connection tab and loads the server's models, so one can be picked right away.</summary>
+    public void PickModel()
+    {
+        IsOpen = true;
+        BringToFront();
+        selectConnection = true;
+        pickingModel = true;
+        if (!testing)
+            TestConnection();
+    }
+
     public override void Draw()
     {
         var changed = false;
 
         if (ImGui.BeginTabBar("##settings"))
         {
-            if (ImGui.BeginTabItem("Connection"))
+            var connectionFlags = selectConnection ? ImGuiTabItemFlags.SetSelected : ImGuiTabItemFlags.None;
+            selectConnection = false;
+            if (ImGui.BeginTabItem("Connection", connectionFlags))
             {
                 changed |= DrawConnection();
                 ImGui.EndTabItem();
@@ -83,6 +99,7 @@ public class ConfigWindow : Window, IDisposable
             {
                 configuration.Service = service;
                 models = [];
+                pickingModel = false;
                 testStatus = string.Empty;
                 changed = true;
             }
@@ -150,6 +167,35 @@ public class ConfigWindow : Window, IDisposable
                 }
             }
             ImGui.EndCombo();
+        }
+
+        if (pickingModel && currentModels.Contains(configuration.ActiveModel().Trim()))
+            pickingModel = false;
+        if (pickingModel)
+        {
+            var wanted = configuration.ActiveModel().Trim();
+            Ui.Colored(Ui.Bad, wanted.Length == 0
+                ? "The server wants a model name. Pick one below."
+                : $"The server has no model called \"{wanted}\". Pick one below.");
+            if (currentModels.Count > 0)
+            {
+                if (Ui.BeginCard("##modellist", new Vector2(-1, 140 * Ui.Scale)))
+                {
+                    foreach (var m in currentModels)
+                    {
+                        if (ImGui.Selectable(m + "##list"))
+                        {
+                            configuration.SetActiveModel(m);
+                            changed = true;
+                        }
+                    }
+                }
+                Ui.EndCard();
+            }
+            else if (testing)
+            {
+                Ui.Hint("Loading the server's models" + Ui.Dots());
+            }
         }
 
         ImGui.Dummy(new Vector2(0, 8 * Ui.Scale));

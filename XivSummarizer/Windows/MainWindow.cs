@@ -39,6 +39,9 @@ public class MainWindow : Window, IDisposable
     private volatile bool busy;
     private volatile string progress = string.Empty;
     private volatile string error = string.Empty;
+    // The error is about the model name, so the settings can fix it.
+    private volatile bool modelProblem;
+    private volatile bool openModelPicker;
     // What the model has sent so far for the request that is running.
     private volatile string liveTitle = string.Empty;
     private volatile string liveReasoning = string.Empty;
@@ -404,13 +407,25 @@ public class MainWindow : Window, IDisposable
                 {
                     results = [];
                     error = string.Empty;
+                    modelProblem = false;
                     SummaryStore.Save(configuration, results);
                 }
             }
         }
 
+        // Set by the background task; the settings window is opened here, on the game thread.
+        if (openModelPicker)
+        {
+            openModelPicker = false;
+            plugin.PickModel();
+        }
+
         if (currentError.Length > 0)
+        {
             Ui.Colored(Ui.Bad, currentError);
+            if (modelProblem && ImGui.SmallButton("Pick a model"))
+                plugin.PickModel();
+        }
 
         var live = busy && (liveReasoning.Length > 0 || liveAnswer.Length > 0);
         if (tabs.Count == 0)
@@ -570,6 +585,7 @@ public class MainWindow : Window, IDisposable
 
         busy = true;
         error = string.Empty;
+        modelProblem = false;
 
         Task.Run(async () =>
         {
@@ -617,6 +633,13 @@ public class MainWindow : Window, IDisposable
             }
             catch (OperationCanceledException)
             {
+            }
+            catch (UnknownModelException ex)
+            {
+                error = $"Could not summarize {current}: {ex.Message}";
+                modelProblem = true;
+                openModelPicker = true;
+                Plugin.Log.Warning(ex, "Summary request failed");
             }
             catch (Exception ex)
             {

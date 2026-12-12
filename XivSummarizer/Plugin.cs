@@ -78,6 +78,9 @@ public sealed class Plugin : IDalamudPlugin
     public void ToggleConfigUi() => ConfigWindow.Toggle();
     public void ToggleMainUi() => MainWindow.Toggle();
 
+    /// <summary>Opens the settings on the model list, for when the server turned the configured model down.</summary>
+    public void PickModel() => ConfigWindow.PickModel();
+
     /// <summary>Opens the window with the messages a summary was made from.</summary>
     public void ShowSource(SummarySection section) => SourceWindow.Show(section);
 }

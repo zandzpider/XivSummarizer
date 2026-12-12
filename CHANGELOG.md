@@ -2,6 +2,11 @@
 
 The section for a version becomes the notes of its GitHub release. Add one whenever `<Version>` is raised.
 
+## 0.1.4.0
+
+- When the server does not have the model you set, the settings open on the Connection tab with the server's models listed, so you can pick one with a click.
+- Errors from the server now show its own message instead of raw JSON.
+
 ## 0.1.3.0
 
 - The summary now appears as it is written, and when a model thinks first you can read its reasoning while you wait.
